@@ -1,0 +1,74 @@
+# Full local stack:   docker compose up --build -d
+# Infra-only (dev/test): docker compose up -d postgres redis
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: url-shortener-postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME:-urlshortener}
+      POSTGRES_USER: ${DB_USER:-urlshortener}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-change-me-in-production}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-urlshortener} -d ${DB_NAME:-urlshortener}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: url-shortener-redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: url-shortener-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      DB_NAME: ${DB_NAME:-urlshortener}
+      DB_USER: ${DB_USER:-urlshortener}
+      DB_PASSWORD: ${DB_PASSWORD:-change-me-in-production}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      SERVER_PORT: ${SERVER_PORT:-8080}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
+      CACHE_TTL: ${CACHE_TTL:-1h}
+      CACHE_DELETE_TOMBSTONE_TTL: ${CACHE_DELETE_TOMBSTONE_TTL:-30s}
+      RATE_LIMIT_SHORTEN: ${RATE_LIMIT_SHORTEN:-30}
+      RATE_LIMIT_REDIRECT: ${RATE_LIMIT_REDIRECT:-300}
+      TRUST_FORWARDED_HEADERS: ${TRUST_FORWARDED_HEADERS:-false}
+      FORWARD_HEADERS_STRATEGY: ${FORWARD_HEADERS_STRATEGY:-none}
+      HEALTH_SHOW_DETAILS: ${HEALTH_SHOW_DETAILS:-always}
+      CLICK_FLUSH_INTERVAL: ${CLICK_FLUSH_INTERVAL:-5s}
+      CLICK_MAX_PENDING: ${CLICK_MAX_PENDING:-50000}
+      CLICK_SAMPLES_PER_FLUSH: ${CLICK_SAMPLES_PER_FLUSH:-10}
+      PURGE_ENABLED: ${PURGE_ENABLED:-true}
+      PURGE_CRON: ${PURGE_CRON:-0 0 3 * * *}
+      PURGE_RETENTION: ${PURGE_RETENTION:-30d}
+      PURGE_CLICK_RETENTION: ${PURGE_CLICK_RETENTION:-90d}
+      PURGE_BATCH_SIZE: ${PURGE_BATCH_SIZE:-1000}
+      JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0 -XX:+UseG1GC}
+    ports:
+      - "${SERVER_PORT:-8080}:8080"
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

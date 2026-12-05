@@ -1,0 +1,26 @@
+target/
+!.mvn/wrapper/maven-wrapper.jar
+.mvn/wrapper/maven-wrapper.properties.bak
+
+.idea/
+*.iml
+.project
+.classpath
+.settings/
+.vscode/
+
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+.env
+.env.local
+
+### Application secrets — keep examples only
+application-local.yml
+!application-local.yml.example
+
+# Environment-specific files
+.env.*
+!.env.example

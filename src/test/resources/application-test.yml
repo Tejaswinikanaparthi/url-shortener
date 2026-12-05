@@ -1,0 +1,11 @@
+# Integration tests use Compose Postgres on localhost (docker compose up).
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/urlshortener
+    username: urlshortener
+    password: urlshortener
+  jpa:
+    hibernate:
+      ddl-auto: none
+  flyway:
+    enabled: true

@@ -1,0 +1,14 @@
+target/
+.git/
+.github/
+.idea/
+.vscode/
+docs/
+perf/
+.env
+.env.*
+*.md
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

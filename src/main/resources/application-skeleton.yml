@@ -1,0 +1,12 @@
+# TEMPORARY Phase 2 profile: boot the JVM without PostgreSQL or Redis.
+# Remove this file once Docker (or local Postgres + Redis) is available.
+#
+#   mvn spring-boot:run -Dspring-boot.run.profiles=skeleton
+
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
