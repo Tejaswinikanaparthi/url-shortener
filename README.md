@@ -8,14 +8,13 @@ Designed for low-latency redirects (`GET /{code}`), strong database uniqueness g
 ## Application Screenshots
 
 ### Swagger API Documentation
-![Swagger UI](screenshots/swagger-ui.png)
+![Swagger UI](https://raw.githubusercontent.com/Tejaswinikanaparthi/url-shortener/main/screenshots/swagger-ui.png)
 
 ### URL Creation — 201 Created
-![URL Creation](screenshots/url-creation.png)
+![URL Creation](https://raw.githubusercontent.com/Tejaswinikanaparthi/url-shortener/main/screenshots/url-creation.png)
 
 ### URL Redirection
-![URL Redirect](screenshots/url-redirect.png)
-
+![URL Redirect](https://raw.githubusercontent.com/Tejaswinikanaparthi/url-shortener/main/screenshots/url-redirect.png)
 ## Key Features
 
 - **Deterministic Base62 codes + custom aliases:** Sequence-allocated `BIGINT` IDs encoded in Base62 (`short_urls_id_seq`), with automatic skip on custom-alias collisions and a final `UNIQUE (short_code)` index guarantee.
