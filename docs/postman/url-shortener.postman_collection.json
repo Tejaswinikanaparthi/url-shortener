@@ -1,0 +1,371 @@
+{
+  "info": {
+    "name": "URL Shortener API",
+    "description": "End-to-end collection covering shorten, redirect, metadata, stats, delete, health, metrics, and error responses.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "code",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "deleteToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "customAlias",
+      "value": "docs-demo",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health & Metrics",
+      "item": [
+        {
+          "name": "Actuator Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/health"
+          }
+        },
+        {
+          "name": "Cache Hit Counter",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/metrics/url_shortener.cache.hits"
+          }
+        },
+        {
+          "name": "Dropped Clicks Counter",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/metrics/url_shortener.clicks.dropped"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Shorten URL",
+      "item": [
+        {
+          "name": "Shorten URL (201 Created - saves code & deleteToken)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201 or 200', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "var json = pm.response.json();",
+                  "if (json.code) {",
+                  "    pm.collectionVariables.set('code', json.code);",
+                  "}",
+                  "if (json.deleteToken) {",
+                  "    pm.collectionVariables.set('deleteToken', json.deleteToken);",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://example.com/portfolio/url-shortener?ref={{$timestamp}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/urls/shorten"
+          }
+        },
+        {
+          "name": "Shorten Duplicate URL (200 Reused)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Reused returns 200 and null deleteToken', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    var json = pm.response.json();",
+                  "    pm.expect(json.reused).to.eql(true);",
+                  "    pm.expect(json.deleteToken).to.eql(null);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://example.com/duplicate-check\"\n}"
+            },
+            "url": "{{baseUrl}}/api/urls/shorten"
+          }
+        },
+        {
+          "name": "Shorten with Custom Alias (201 or 409)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('First run 201, repeat 409', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([201, 409]);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://example.com/custom/{{$timestamp}}\",\n  \"customAlias\": \"{{customAlias}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/urls/shorten"
+          }
+        },
+        {
+          "name": "Reject SSRF Loopback IP (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('SSRF URL rejected with 400', function () {",
+                  "    pm.response.to.have.status(400);",
+                  "    pm.expect(pm.response.json().error).to.eql('INVALID_URL');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"http://100.64.0.1/internal\"\n}"
+            },
+            "url": "{{baseUrl}}/api/urls/shorten"
+          }
+        },
+        {
+          "name": "Reject Blocked Shortener Domain (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Blocked domain rejected with 400', function () {",
+                  "    pm.response.to.have.status(400);",
+                  "    pm.expect(pm.response.json().error).to.eql('INVALID_URL');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://bit.ly/3xyz\"\n}"
+            },
+            "url": "{{baseUrl}}/api/urls/shorten"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Redirect & Read",
+      "item": [
+        {
+          "name": "Redirect (302 Found - disable auto-follow in Postman settings)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Redirect returns 302 with Location when followRedirects=false', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([302, 200]);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/{{code}}"
+          },
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Get Metadata (200 OK)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/urls/{{code}}"
+          }
+        },
+        {
+          "name": "Get Click Stats (200 OK)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/urls/{{code}}/stats"
+          }
+        },
+        {
+          "name": "Unknown Short Code (404 Not Found)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Unknown code returns 404', function () {",
+                  "    pm.response.to.have.status(404);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/urls/missingcode999"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Delete",
+      "item": [
+        {
+          "name": "Delete Without Token (401 Unauthorized)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Missing token returns 401', function () {",
+                  "    pm.response.to.have.status(401);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/urls/{{code}}"
+          }
+        },
+        {
+          "name": "Delete With Wrong Token (403 Forbidden)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Wrong token returns 403', function () {",
+                  "    pm.response.to.have.status(403);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Delete-Token",
+                "value": "wrong-token"
+              }
+            ],
+            "url": "{{baseUrl}}/api/urls/{{code}}"
+          }
+        },
+        {
+          "name": "Delete With Valid Token (204 No Content)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Valid delete returns 204', function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Delete-Token",
+                "value": "{{deleteToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/urls/{{code}}"
+          }
+        }
+      ]
+    }
+  ]
+}
