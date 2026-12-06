@@ -1,184 +1,481 @@
 # URL Shortener
 
-A production-style URL shortener built as a **Java 21 / Spring Boot 3.4 modular monolith** backed by **PostgreSQL 16** (source of truth) and **Redis 7** (cache-aside + distributed rate limiting).
+[![CI](https://github.com/Tejaswinikanaparthi/url-shortener/actions/workflows/ci.yml/badge.svg)](https://github.com/Tejaswinikanaparthi/url-shortener/actions/workflows/ci.yml)
+![Java 21](https://img.shields.io/badge/Java-21-orange)
+![Spring Boot 3.4](https://img.shields.io/badge/Spring%20Boot-3.4-6DB33F)
+![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-336791)
+![Redis 7](https://img.shields.io/badge/Redis-7-DC382D)
 
-Designed for low-latency redirects (`GET /{code}`), strong database uniqueness guarantees under concurrency, SSRF-safe validation, and observable performance.
+
+
+A URL shortener built as a **Java 21 / Spring Boot 3.4 modular monolith**. **PostgreSQL 16** is the source of truth; **Redis 7** provides cache-aside redirects and distributed rate limiting.
+
+
+
+The goals are a fast redirect path, short-code uniqueness enforced by the database under concurrency, abuse-resistant target URL validation, and measurable performance.
+
+
+
+**API Documentation:** [Swagger UI](http://localhost:8080/swagger-ui/index.html) | **Design Decisions:** [Architecture Decision Records](docs/adr/)
 
 ---
-## Application Screenshots
 
-### Swagger API Documentation
-![Swagger UI](https://raw.githubusercontent.com/Tejaswinikanaparthi/url-shortener/main/screenshots/swagger-ui.png)
+## Results
 
-### URL Creation — 201 Created
-![URL Creation](https://raw.githubusercontent.com/Tejaswinikanaparthi/url-shortener/main/screenshots/url-creation.png)
+| Metric | Result |
+|---|---|
+| Automated tests | 88 passed, 0 failures, 0 errors, 0 skipped |
+| Build verification | `mvn -B clean verify` - BUILD SUCCESS |
+| Database | PostgreSQL 16 integration |
+| Cache and rate limiting | Redis 7 integration |
+| Concurrency | Short-code uniqueness enforced by a database `UNIQUE` constraint |
+| Redis failure handling | Redirects fall back to PostgreSQL |
 
-### URL Redirection
-![URL Redirect](https://raw.githubusercontent.com/Tejaswinikanaparthi/url-shortener/main/screenshots/url-redirect.png)
+Performance benchmarking with k6 is available in the `perf/` directory. Performance figures will be added after running and measuring the workloads on a documented environment.
+
+**Note:** The test results above are from local verification. GitHub Actions CI status is tracked separately.
+---
 ## Key Features
 
-- **Deterministic Base62 codes + custom aliases:** Sequence-allocated `BIGINT` IDs encoded in Base62 (`short_urls_id_seq`), with automatic skip on custom-alias collisions and a final `UNIQUE (short_code)` index guarantee.
-- **Zero-select inserts:** `ShortUrl` implements `Persistable<Long>`, eliminating Hibernate's extra `SELECT` before `INSERT`.
-- **Active duplicate reuse:** Partial unique index `UNIQUE (original_url) WHERE deleted_at IS NULL` returns `200 OK` for active duplicates while allowing re-shortening after soft delete.
-- **Hot-path Redis cache-aside:** `GET /{code}` reads Redis first (`TTL = min(1h, time until expiry)`), falls back transparently to PostgreSQL on Redis outages, evicts after commit on delete, and uses a 30s atomic Lua delete tombstone to prevent stale cache refills.
-- **Write-amplification-free click analytics:** In-memory `LongAdder` aggregation batches `click_count` updates and sampled `url_clicks` inserts to PostgreSQL on a 5s schedule (re-queuing failed batches on transient DB errors), keeping redirects lock-free. `clickCount` is exact; `recentClicks` is sampled (`CLICK_SAMPLES_PER_FLUSH=10`, raise in `.env` for finer history at higher DB write cost).
-- **SSRF & static abuse defense:** Rejects non-HTTP(S) schemes, credentials, special-use IPv4/IPv6 ranges (`10.0.0.0/8`, `100.64.0.0/10`, `169.254.0.0/16`, `::ffff:127.0.0.1`, etc.), obfuscated numeric hosts, a static configurable domain blocklist, and self-domain redirect loops — without opening sockets or performing DNS lookups. Live phishing feeds (such as Google Safe Browsing) are future work, not implemented.
-- **Token-protected soft delete & advisory-locked purge:** One-time 32-byte delete tokens stored as SHA-256 hashes (constant-time verified) plus daily batched cleanup (`PurgeJob` guarded by a PostgreSQL advisory lock + Flyway V2 partial indexes).
-- **Distributed rate limiting & observability:** Redis Lua fixed-window rate limits (`30/min` shorten, `300/min` redirect per IP) and Micrometer metrics (`url_shortener.cache.hits`, `misses`, `clicks.dropped`, `redirect.latency`) on `/actuator/metrics`.
+- **Base62 short codes and custom aliases:** Database sequence-generated `BIGINT` IDs are converted into Base62 short codes. Custom aliases are also supported, with database uniqueness constraints preventing collisions.
+- **Efficient persistence:** `ShortUrl` implements Spring Data JPA's `Persistable<Long>` to avoid an unnecessary existence-check query before inserting new records.
+- **Duplicate URL handling:** An active URL mapping is reused instead of creating another record. A partial unique index ensures that only one active mapping exists for an original URL.
+- **Redis cache-aside redirects:** Redirect requests check Redis first and fall back to PostgreSQL on cache misses or Redis failures. Cache entries use expiration-aware TTLs.
+- **Cache invalidation protection:** Redis eviction happens after database commit. An atomic Lua tombstone protects against stale cache refills during deletion.
+- **Batched click analytics:** `LongAdder` counters aggregate clicks in memory and are periodically flushed to PostgreSQL, keeping database writes outside the redirect request path.
+- **Target URL validation:** Rejects unsupported schemes, embedded credentials, special-use IP addresses, obfuscated numeric hosts, blocklisted domains, and links pointing to the shortener's own domain. DNS resolution is not performed.
+- **Token-protected soft deletion:** One-time 32-byte deletion tokens are stored as SHA-256 hashes and verified using constant-time comparison. A scheduled purge job uses a PostgreSQL advisory lock.
+- **Distributed rate limiting:** Redis Lua scripts implement fixed-window rate limits per client IP: 30 requests/minute for URL creation and 300 requests/minute for redirects.
+- **Application metrics:** Micrometer exposes cache hits, cache misses, dropped clicks, and redirect latency through Actuator metrics.
 
----
+### Behavior and Design Considerations
 
-## Architecture Summary
+- **Duplicate submissions:** An already-active URL returns the existing short code with `200 OK`. The deletion token is returned only when the mapping is initially created with `201 Created`.
+- **Shared mappings:** Users submitting the same active URL share its mapping and click counter. Only the original creator receives the deletion token.
+- **Public metadata endpoints:** `/api/urls/{code}` and `/api/urls/{code}/stats` do not require authentication. Anyone who knows a short code can access its metadata and click statistics.
+- **Click consistency:** Click counts are aggregated in memory and flushed every 5 seconds. A hard application crash can lose unflushed clicks. Recent click timestamps are sampled rather than storing every click event.
 
-```text
-Client ──► Reverse Proxy (Caddy) ──► Spring Boot Modular Monolith (:8080)
-                                        ├── Redis 7 (cache-aside url:{code}, tombstone url:del:{code}, rate limit rl:*)
-                                        └── PostgreSQL 16 (source of truth, Flyway V1 + V2)
+## Architecture
+
+The application follows a modular monolith architecture. Spring Boot handles the business logic, PostgreSQL stores persistent URL data, and Redis supports caching and distributed rate limiting.
+
+```mermaid
+flowchart TD
+    C[Client] --> P[Caddy Reverse Proxy]
+    P --> A[Spring Boot Application]
+
+    A -->|Cache lookup and rate limiting| R[(Redis 7)]
+    A -->|Persistent URL data and analytics| D[(PostgreSQL 16)]
+
+    R -->|Cache hit| A
+    D -->|Cache miss fallback| A
+
+    A -->|HTTP redirect response| P
+    P --> C
 ```
 
-See [Architecture](docs/architecture.md), [Mermaid Diagrams](docs/diagrams.md), and [Scalability & Capacity Planning](docs/scalability.md).
+### Main Components
 
----
+| Component | Responsibility |
+|---|---|
+| Caddy | Reverse proxy and HTTPS termination in deployment |
+| Spring Boot | REST APIs, URL validation, business logic and redirects |
+| Redis | Redirect caching, cache invalidation and distributed rate limiting |
+| PostgreSQL | URL persistence, click analytics and database constraints |
+| Flyway | Database schema versioning and migrations |
+
+The architecture keeps PostgreSQL as the source of truth while Redis improves redirect performance.
+
+**Related documentation:** [Architecture](docs/architecture.md) · [Diagrams](docs/diagrams.md) · [Database](docs/database.md) · [Scalability](docs/scalability.md)
+
+
 
 ## Quick Start
 
-### Option 1: Full Containerized Stack (Docker Compose)
+### Prerequisites
+
+- Docker Desktop with Docker Compose
+- Java 21 (required for running locally)
+- Maven (required for running locally and tests)
+
+### Option 1: Run the complete application using Docker Compose
+
+**Step 1: Clone the repository**
+
+```bash
+git clone https://github.com/Tejaswinikanaparthi/url-shortener.git
+cd url-shortener
+```
+
+**Step 2: Create the environment file**
+
+Linux/macOS:
+
+```bash
+cp .env.example .env
+```
+
+Windows PowerShell:
 
 ```powershell
 Copy-Item .env.example .env
+```
+
+**Step 3: Start the application**
+
+```bash
 docker compose up --build -d
+```
+
+**Step 4: Check application health**
+
+```bash
+curl http://localhost:8080/actuator/health
+```
+
+Windows PowerShell:
+
+```powershell
 Invoke-RestMethod http://localhost:8080/actuator/health
 ```
 
-### Option 2: Local JVM + Compose Infrastructure (Development & Tests)
+**Step 5: Open Swagger UI**
 
-```powershell
+[http://localhost:8080/swagger-ui/index.html](http://localhost:8080/swagger-ui/index.html)
+
+### Option 2: Run Spring Boot locally
+
+Use this option when you want to run the application directly from your IDE or terminal while PostgreSQL and Redis run in Docker.
+
+```bash
 docker compose up -d postgres redis
 mvn spring-boot:run
 ```
 
-### Try the API (PowerShell)
+### Try the API
 
-```powershell
-# 1. Shorten a URL
-$created = Invoke-RestMethod -Method Post `
-  -Uri http://localhost:8080/api/urls/shorten `
-  -ContentType application/json `
-  -Body '{"url":"https://example.com/docs"}'
-$created
+**1. Create a short URL**
 
-# 2. Inspect 302 redirect without following it
-Invoke-WebRequest -Uri "http://localhost:8080/$($created.code)" -MaximumRedirection 0 -ErrorAction SilentlyContinue
-
-# 3. Check stats (after a short wait or flush)
-Invoke-RestMethod -Uri "http://localhost:8080/api/urls/$($created.code)/stats"
-
-# 4. Soft-delete using the one-time deleteToken
-Invoke-WebRequest -Method Delete `
-  -Uri "http://localhost:8080/api/urls/$($created.code)" `
-  -Headers @{ "X-Delete-Token" = $created.deleteToken }
+```bash
+curl -X POST http://localhost:8080/api/urls/shorten \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://example.com/docs"}'
 ```
 
-Swagger UI: `http://localhost:8080/swagger-ui.html` · Postman collection: [url-shortener.postman_collection.json](docs/postman/url-shortener.postman_collection.json)
+**2. Follow the short URL**
+
+Replace `<code>` with the short code returned by the API.
+
+```bash
+curl -i http://localhost:8080/<code>
+```
+
+Expected response: `302 Found`.
+
+**3. Check click statistics**
+
+```bash
+curl http://localhost:8080/api/urls/<code>/stats
+```
+
+**4. Delete a short URL**
+
+Use the one-time `deleteToken` returned when the URL was originally created.
+
+```bash
+curl -X DELETE http://localhost:8080/api/urls/<code> \
+  -H "X-Delete-Token: <deleteToken>"
+```
+
+Expected response: `204 No Content`.
+
+**Security note:** Keep deletion tokens private. Never commit real tokens or credentials to GitHub.
+
+### Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `CLICK_FLUSH_INTERVAL` | 5s | Interval for persisting buffered click counts |
+| `CLICK_SAMPLES_PER_FLUSH` | 10 | Maximum sampled click records per link per flush |
+
+For other configuration options, refer to [`.env.example`](.env.example).
+
+## API Documentation
+
+The application exposes REST APIs for URL creation, redirection, metadata retrieval, click statistics, and deletion.
+
+| Method | Endpoint | Description | Success Response |
+|---|---|---|---|
+| POST | `/api/urls/shorten` | Create a short URL or reuse an existing mapping | `201 Created` / `200 OK` |
+| GET | `/{code}` | Redirect to the original URL | `302 Found` |
+| GET | `/api/urls/{code}` | Retrieve URL metadata | `200 OK` |
+| GET | `/api/urls/{code}/stats` | Retrieve click statistics | `200 OK` |
+| DELETE | `/api/urls/{code}` | Soft-delete a short URL using a deletion token | `204 No Content` |
+
+**Interactive API documentation:** [Open Swagger UI](http://localhost:8080/swagger-ui/index.html)
+
+For detailed request and response formats, see [API Documentation](docs/api.md).
 
 ---
 
-## API Summary
+## Application Screenshots
 
-| Method & Path | Purpose | Status Codes |
-| --- | --- | --- |
-| `POST /api/urls/shorten` | Create or reuse active short URL (`deleteToken` shown on `201` only) | `201`, `200`, `400`, `409`, `429` |
-| `GET /{code}` | Redirect to target URL (`302 Found`, in-memory click tracking) | `302`, `404`, `410`, `429` |
-| `GET /api/urls/{code}` | Mapping metadata (`expired: true` if past `expiresAt`) | `200`, `404` |
-| `GET /api/urls/{code}/stats` | Exact `clickCount` + up to 100 recent sampled click timestamps (`recentClicks`) | `200`, `404` |
-| `DELETE /api/urls/{code}` | Soft-delete via `X-Delete-Token` + post-commit Redis eviction | `204`, `401`, `403`, `404` |
+### 1. Swagger API Documentation
 
-Full contract: [docs/api.md](docs/api.md)
+Explore the available endpoints and test API requests using Swagger UI.
 
----
+![Swagger UI](https://raw.githubusercontent.com/Tejaswinikanaparthi/url-shortener/main/screenshots/swagger-ui.png)
+
+### 2. URL Creation — 201 Created
+
+Example of successfully creating a shortened URL.
+
+![URL Creation](https://raw.githubusercontent.com/Tejaswinikanaparthi/url-shortener/main/screenshots/url-creation.png)
+
+### 3. URL Redirection
+
+Example of redirecting a short URL to its original destination.
+
+![URL Redirect](https://raw.githubusercontent.com/Tejaswinikanaparthi/url-shortener/main/screenshots/url-redirect.png)
 
 ## Testing
 
-Repository and lifecycle integration tests use the Compose PostgreSQL and Redis instances on `localhost` (`PurgeJobIntegrationTest` uses a 100-year retention override so it never touches your local dev rows):
+The project includes unit tests and integration tests covering core functionality, database interactions, caching, validation, and error handling.
 
-```powershell
-docker compose up -d postgres redis
-mvn test
+### Test Coverage
+
+| Area | What is tested |
+|---|---|
+| URL creation | Successful creation, duplicate URL handling and custom aliases |
+| URL validation | Invalid schemes, malformed URLs and blocked destinations |
+| Redirection | Valid short codes, missing codes and redirect behavior |
+| Database | Persistence, uniqueness constraints and soft deletion |
+| Redis caching | Cache hits, cache misses, fallback behavior and invalidation |
+| Rate limiting | Request limits for URL creation and redirection |
+| Click analytics | Click aggregation and persistence |
+| Deletion security | Valid, invalid and missing deletion tokens |
+
+### Run the Tests
+
+Run the complete Maven verification lifecycle:
+
+```bash
+mvn -B clean verify
 ```
 
-Run a single test class:
+### Latest Local Verification
 
-```powershell
-mvn test "-Dtest=ConcurrencyIntegrationTest"
+```text
+Tests run: 88
+Failures: 0
+Errors: 0
+Skipped: 0
+
+BUILD SUCCESS
 ```
 
----
+These results represent a successful local verification run. GitHub Actions CI results are tracked separately.
+
+
 
 ## Performance Testing
 
-k6 scripts for warm cache, cold cache, write load, and 95/5 mixed ramp + spike workloads live in [`perf/`](perf/). See [docs/performance.md](docs/performance.md) for commands, Actuator metrics, and the results template.
+The project includes [k6](https://grafana.com/docs/k6/latest/) scripts to evaluate API behavior under different workloads.
 
----
+### Available Performance Tests
+
+| Script | Purpose |
+|---|---|
+| `mixed-workload.js` | Tests a combination of application workloads |
+| `redirect-cold.js` | Tests redirects without relying on a warmed cache |
+| `redirect-warm.js` | Tests redirects with a warmed cache |
+| `shorten-load.js` | Tests URL creation under load |
+
+### Prerequisites
+
+- Install [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/).
+- Start the application and ensure it is accessible at `http://localhost:8080`.
+
+### Run Performance Tests
+
+Run individual workloads from the project root:
+
+```bash
+k6 run perf/mixed-workload.js
+```
+
+```bash
+k6 run perf/redirect-cold.js
+```
+
+```bash
+k6 run perf/redirect-warm.js
+```
+
+```bash
+k6 run perf/shorten-load.js
+```
+
+### Metrics to Evaluate
+
+- Request throughput (requests per second)
+- Response time (average, median, p95 and p99)
+- Failed request rate
+- HTTP status code distribution
+- Application behavior under concurrent requests
+
+**Benchmarking note:** Performance figures will be added after executing the workloads and recording the test environment, workload configuration and actual measurements.
 
 ## Deployment
 
-Step-by-step instructions for single-VM Docker Compose + Caddy HTTPS deployment (plus optional managed RDS/ElastiCache migration) are in [docs/deployment.md](docs/deployment.md). CI runs `mvn -B verify` with Postgres 16 and Redis 7 service containers via [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+The application is containerized using Docker Compose, making it possible to run the Spring Boot application, PostgreSQL and Redis together.
 
----
+### Local Containerized Deployment
 
-## Project Structure
+Start all services:
 
-```text
-.
-├── .github/workflows/ci.yml
-├── Dockerfile
-├── docker-compose.yml
-├── .env.example
-├── perf/                       # k6 load-test scripts
-├── docs/
-│   ├── architecture.md
-│   ├── diagrams.md             # Mermaid system, sequence & ER diagrams
-│   ├── scalability.md          # 1M / 10M / 100M / 1B-redirect capacity math
-│   ├── performance.md
-│   ├── deployment.md
-│   ├── database.md
-│   ├── api.md
-│   ├── interview-notes.md
-│   ├── postman/
-│   └── adr/                    # ADRs 001–009
-└── src/
-    ├── main/java/com/urlshortener/
-    │   ├── api/                # Controllers, DTOs, mapper, error handler
-    │   ├── service/            # UrlService, Base62Encoder, PurgeJob
-    │   ├── domain/             # ShortUrl (Persistable), UrlClick, exceptions
-    │   ├── persistence/        # Spring Data JPA repositories
-    │   ├── cache/              # RedisRedirectCache (Lua tombstone-guarded)
-    │   ├── security/           # TargetUrlValidator, RateLimiter, DeleteTokenService
-    │   ├── analytics/          # ClickRecorder (LongAdder + scheduled flush)
-    │   └── config/             # Properties, Async/Scheduling, Web, OpenAPI
-    └── main/resources/
-        └── db/migration/       # V1__create_url_tables.sql, V2__add_purge_indexes.sql
+```bash
+docker compose up --build -d
 ```
 
----
+Check running containers:
 
-## Design Decisions (ADRs)
+```bash
+docker compose ps
+```
 
-- [ADR 001: Flyway owns the schema](docs/adr/001-flyway-schema.md)
-- [ADR 002: Base62 of database IDs](docs/adr/002-base62-database-ids.md)
-- [ADR 003: Cache-aside Redis on redirect](docs/adr/003-cache-aside-redis.md)
-- [ADR 004: Redis fixed-window rate limits](docs/adr/004-redis-rate-limit.md)
-- [ADR 005: In-process LongAdder aggregation & scheduled click flush](docs/adr/005-async-clicks-and-aggregation.md)
-- [ADR 006: Soft delete with partial unique index & purge](docs/adr/006-soft-delete.md)
-- [ADR 007: HTTP 302 vs 301](docs/adr/007-http-302-vs-301.md)
-- [ADR 008: Delete/cache race mitigation](docs/adr/008-delete-cache-race.md)
-- [ADR 009: Single-VM Docker Compose deployment](docs/adr/009-single-vm-compose-deployment.md)
+View application logs:
 
----
+```bash
+docker compose logs -f app
+```
 
-## Known Limitations & Future Work
+Check application health:
 
-- **In-memory click buffer & sampled click history:** Up to 5 seconds (`CLICK_FLUSH_INTERVAL`) of un-flushed clicks live in JVM memory; a hard `SIGKILL` loses that window, and multi-instance `/stats` is eventually consistent within 5s. `clickCount` is exact, while `recentClicks` is sampled (`CLICK_SAMPLES_PER_FLUSH=10` per link per 5s). *(Future: Redis counters or Kafka/ClickHouse stream.)*
-- **Static blocklist only (no live threat feed):** Phishing/malware defense is limited to structural/SSRF checks and a static configurable domain blocklist without calling external reputation APIs. *(Future: asynchronous Google Safe Browsing / PhishTank lookup, not implemented.)*
-- **Sequential codes are enumerable:** Base62 of `short_urls_id_seq` reveals approximate link volume. *(Future: 64-bit Feistel permutation before encoding.)*
-- **Fixed-window rate limit boundary burst:** Up to 2x burst is possible across a minute boundary; acceptable for coarse abuse protection. *(Future: sliding window or edge WAF/API Gateway.)*
+```bash
+curl http://localhost:8080/actuator/health
+```
+
+Stop the application:
+
+```bash
+docker compose down
+```
+
+### Production Deployment Considerations
+
+For a production environment:
+
+- Use HTTPS through a reverse proxy such as Caddy.
+- Store credentials and secrets in environment variables or a secret manager.
+- Configure persistent storage for PostgreSQL.
+- Configure Redis persistence and availability according to deployment requirements.
+- Restrict database and Redis access to internal services.
+- Configure health checks, monitoring and application logging.
+
+The repository includes Docker Compose configuration for local deployment. A publicly accessible production deployment is not currently claimed.
+
+## Design Decisions
+
+The project uses several design choices to balance performance, reliability, security and data consistency.
+
+| Design Decision | Reason |
+|---|---|
+| PostgreSQL as the source of truth | Ensures persistent storage and database-enforced uniqueness |
+| Redis cache-aside strategy | Reduces database reads during frequently accessed redirects |
+| Redis Lua scripts | Keeps rate-limiting and cache-invalidation operations atomic |
+| Database-generated IDs with Base62 encoding | Produces compact short codes without requiring random-code collision retries |
+| Partial unique index | Prevents multiple active mappings for the same original URL |
+| Batched click analytics | Reduces database writes on the redirect request path |
+| Token-protected soft deletion | Allows deletion without exposing a permanent public delete endpoint |
+| PostgreSQL advisory lock | Prevents multiple application instances from running the purge job simultaneously |
+
+### Architecture Decision Records
+
+Detailed architectural decisions are documented in the [`docs/adr/`](docs/adr/) directory.
+
+These records explain the context, alternatives considered and rationale behind important implementation choices.
+
+```text
+url-shortener/
+|-- .github/
+|   `-- workflows/              # GitHub Actions CI
+|-- docs/
+|   |-- adr/                    # Architecture Decision Records
+|   |-- postman/                # Postman API collection
+|   |-- api.md
+|   |-- architecture.md
+|   |-- database.md
+|   |-- deployment.md
+|   |-- diagrams.md
+|   |-- interview-notes.md
+|   |-- performance.md
+|   `-- scalability.md
+|-- perf/                       # k6 performance test scripts
+|-- screenshots/                # Application screenshots
+|-- src/
+|   |-- main/
+|   |   |-- java/com/urlshortener/
+|   |   |   |-- analytics/
+|   |   |   |-- api/
+|   |   |   |-- cache/
+|   |   |   |-- config/
+|   |   |   |-- domain/
+|   |   |   |-- persistence/
+|   |   |   |-- security/
+|   |   |   |-- service/
+|   |   |   `-- UrlShortenerApplication.java
+|   |   `-- resources/
+|   |       |-- db/migration/
+|   |       |-- application.yml
+|   |       |-- application-docker.yml
+|   |       `-- application-skeleton.yml
+|   `-- test/
+|       |-- java/
+|       `-- resources/
+|-- .env.example
+|-- docker-compose.yml
+|-- Dockerfile
+|-- pom.xml
+`-- README.md
+```
+
+## Project Status
+
+**Status:** Core implementation completed
+
+The core URL shortener functionality is implemented, including:
+
+- URL creation with custom aliases
+- Base62 short-code generation
+- PostgreSQL persistence
+- Redis caching and distributed rate limiting
+- Click analytics
+- Token-protected soft deletion
+- URL expiration and scheduled cleanup
+- API documentation with Swagger UI
+- Docker Compose setup
+- Unit and integration tests
+- GitHub Actions CI workflow
+- k6 performance-testing scripts
+
+Performance benchmarking and production deployment remain areas for further validation.
+
+## Known Limitations
+
+The project is designed as a backend engineering demonstration. Some implementation trade-offs and limitations remain:
+
+- **In-memory click aggregation:** Click counts are buffered using `LongAdder` and flushed periodically. A hard application crash can result in losing unflushed click data (up to approximately one flush interval).
+- **Sampled click history:** Recent click timestamps are sampled rather than storing every individual click event.
+- **Static URL blocklist:** URL validation uses structural checks and a static blocklist. It does not perform DNS resolution, so it cannot detect every possible DNS-based or infrastructure-level SSRF scenario.
+- **Sequential short codes:** Database-generated IDs encoded using Base62 produce predictable and enumerable short codes.
+- **Fixed-window rate limiting:** Requests near fixed-window boundaries can produce short bursts that would not occur with a sliding-window algorithm.
+- **Redis dependency:** Redirect caching and distributed rate limiting benefit from Redis availability. Redirects can fall back to PostgreSQL when Redis is unavailable, but Redis-dependent rate limiting has separate availability considerations.
+
+These limitations are documented to make the current implementation and its trade-offs explicit. They also provide opportunities for future improvements.
+
+## License
+
+This project is currently maintained as a personal portfolio project.
+
+No open-source license has been selected yet. All rights are reserved unless a license is added to the repository.
