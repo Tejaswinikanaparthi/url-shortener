@@ -22,6 +22,11 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@org.springframework.test.context.TestPropertySource(properties = {
+        "url-shortener.rate-limit.shorten-per-minute=1000",
+        "url-shortener.rate-limit.redirect-per-minute=1000",
+        "url-shortener.rate-limit.key-prefix=rl:it-delete-stats:"
+})
 class DeleteAndStatsIntegrationTest {
 
     @Autowired

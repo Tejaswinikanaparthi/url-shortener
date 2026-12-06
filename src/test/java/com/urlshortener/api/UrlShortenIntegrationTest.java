@@ -14,6 +14,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@org.springframework.test.context.TestPropertySource(properties = {
+        "url-shortener.rate-limit.shorten-per-minute=1000",
+        "url-shortener.rate-limit.redirect-per-minute=1000",
+        "url-shortener.rate-limit.key-prefix=rl:it-url-shorten:"
+})
 class UrlShortenIntegrationTest {
 
     @Autowired

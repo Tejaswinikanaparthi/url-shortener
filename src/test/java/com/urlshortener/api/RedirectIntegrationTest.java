@@ -18,6 +18,11 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@org.springframework.test.context.TestPropertySource(properties = {
+        "url-shortener.rate-limit.shorten-per-minute=1000",
+        "url-shortener.rate-limit.redirect-per-minute=1000",
+        "url-shortener.rate-limit.key-prefix=rl:it-redirect:"
+})
 class RedirectIntegrationTest {
 
     @Autowired
@@ -40,8 +45,7 @@ class RedirectIntegrationTest {
         ResponseEntity<ShortenResponse> created = http.postForEntity(
                 "/api/urls/shorten",
                 new ShortenRequest(original, null, null),
-                ShortenResponse.class
-        );
+                ShortenResponse.class);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         String code = created.getBody().code();
 
@@ -49,8 +53,7 @@ class RedirectIntegrationTest {
                 "/" + code,
                 HttpMethod.GET,
                 null,
-                Void.class
-        );
+                Void.class);
         assertThat(redirect.getStatusCode()).isEqualTo(HttpStatus.FOUND);
         assertThat(redirect.getHeaders().getLocation()).hasToString(original);
 
@@ -58,8 +61,7 @@ class RedirectIntegrationTest {
                 "/" + code,
                 HttpMethod.GET,
                 null,
-                Void.class
-        );
+                Void.class);
         assertThat(cached.getStatusCode()).isEqualTo(HttpStatus.FOUND);
         assertThat(cached.getHeaders().getLocation()).hasToString(original);
     }
