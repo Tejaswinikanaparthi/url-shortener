@@ -5,6 +5,16 @@ A production-style URL shortener built as a **Java 21 / Spring Boot 3.4 modular 
 Designed for low-latency redirects (`GET /{code}`), strong database uniqueness guarantees under concurrency, SSRF-safe validation, and observable performance.
 
 ---
+## Application Screenshots
+
+### Swagger API Documentation
+![Swagger UI](screenshots/swagger-ui.png)
+
+### URL Creation — 201 Created
+![URL Creation](screenshots/url-creation.png)
+
+### URL Redirection
+![URL Redirect](screenshots/url-redirect.png)
 
 ## Key Features
 
